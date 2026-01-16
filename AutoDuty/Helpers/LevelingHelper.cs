@@ -20,26 +20,41 @@ namespace AutoDuty.Helpers
 
         public static readonly uint[] levelingList =
         [
-            1036u, // 15 Sastasha
-            1037u, // 16 TamTara Deepcroft
-            1039u, // 24 The Thousand Maws of Toto-Rak
-            1041u, // 32 Brayflox's Longstop
-            1042u, // 41 Stone Vigil
-            
-            1142u, // 61 Sirensong Sea
-            1144u, // 67 Doma Castle
-            1145u, // 69 Castrum Abania
-            837u,  // 71 Holminster
-            823u,  // 75 Qitana
-            822u,  // 79 Mt. Gulg
-            952u,  // 81 Tower of Zot
-            969u,  // 83 Tower of Babil
-            974u,  // 87 Ktisis Hyperboreia
-            1167u, // 91 Ihuykatumu
-            1193u, // 93 Worqor Zormor
-            1194u, // 95 The Skydeep Cenote
-            1198u, // 97 Vanguard
-            1208u, // 99 Origenics
+            1036u, // Sastasha
+            1037u, // TamTara Deepcroft
+            162u,  // Halatali
+            1039u, // The Thousand Maws of Toto-Rak
+            1040u, // Haukke Manor
+            1041u, // Brayflox's Longstop
+            163u,  // Sunken temple of Qarn
+            170u,  // Cutters Cry
+            1042u, // Stone Vigil
+            171u,  // Dzemael Darkhold
+            172u,  //Aurum Vale
+            1043u, // Castrum Meridianum
+            1064u, // Sohm Al
+            1065u, // The Aery
+            1066u, // The Vault
+            1109u, // The Great Gubal Library
+            1142u, // Sirensong Sea
+            1143u, // Bardams Mettle
+            1144u, // Doma Castle
+            1145u, // Castrum Abania
+            837u,  // Holminster
+            821u,  // Dohn Meg
+            823u,  // Qitana
+            836u,  // Malikah's Well
+            822u,  // Mt. Gulg
+            952u,  // Tower of Zot
+            969u,  // Tower of Babil
+            970u,  // Vanaspati
+            974u,  // Ktisis Hyperboreia
+            978u,  // Aitiascope
+            1167u, // Ihuykatumu
+            1193u, // Worqor Zormor
+            1194u, // The Skydeep Cenote
+            1198u, // Vanguard
+            1208u, // Origenics
         ];
 
         public static readonly uint[] levelingListExperimental =
