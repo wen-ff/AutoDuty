@@ -1,6 +1,5 @@
 using AutoDuty.Helpers;
 using AutoDuty.IPC;
-using AutoDuty.Managers;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Components;
@@ -23,21 +22,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Dalamud.Game.ClientState.Objects.Types;
-using Dalamud.Game.ClientState.Party;
 using Data;
 using ECommons.Configuration;
 using ECommons.ExcelServices;
 using ECommons.GameFunctions;
-using ECommons.PartyFunctions;
-using ECommons.UIHelpers.AddonMasterImplementations;
-using ECommons.UIHelpers.AtkReaderImplementations;
-using FFXIVClientStructs.FFXIV.Client.Game;
-using FFXIVClientStructs.FFXIV.Client.Game.Group;
-using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Client.UI.Info;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
-using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Excel.Sheets;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Converters;
@@ -49,8 +40,6 @@ using ECommons.IPC.Subscribers.RotationSolverReborn;
 using Multibox;
 using NightmareUI.Censoring;
 using Achievement = Lumina.Excel.Sheets.Achievement;
-using Buddy = FFXIVClientStructs.FFXIV.Client.Game.UI.Buddy;
-using Map = Lumina.Excel.Sheets.Map;
 using Vector2 = FFXIVClientStructs.FFXIV.Common.Math.Vector2;
 
 [JsonObject(MemberSerialization.OptIn)]
@@ -97,6 +86,11 @@ public class ConfigurationMain
     }
 
     [JsonProperty]
+    public Dictionary<ulong, int> dutyCountSinceReset = [];
+    [JsonProperty]
+    public DateTime dutyCountResetDate;
+
+    [JsonProperty]
     public StatData stats = new();
 
     [JsonObject(MemberSerialization.OptOut)]
@@ -105,6 +99,17 @@ public class ConfigurationMain
         public          int                  dungeonsRun;
         public readonly List<DutyDataRecord> dutyRecords = [];
         public          TimeSpan             timeSpent   = TimeSpan.Zero;
+
+        public StatData Filter(Func<DutyDataRecord, bool> filter)
+        {
+            StatData newStat = new();
+
+            newStat.dutyRecords.AddRange(this.dutyRecords.Where(filter));
+            newStat.dungeonsRun = newStat.dutyRecords.Count;
+            foreach (DutyDataRecord record in newStat.dutyRecords)
+                newStat.timeSpent += record.Duration;
+            return newStat;
+        }
     }
 
 
@@ -117,24 +122,10 @@ public class ConfigurationMain
         set => this.updatePathsOnStartup = value;
     }
 
-    internal bool multiBox = false;
-    public bool MultiBox
-    {
-        get => this.multiBox;
-        set
-        {
-            if (this.multiBox == value)
-                return;
-            this.multiBox = value;
-
-            MultiboxUtility.Set(this.multiBox);
-        }
-    }
+    internal uint noviceQueue = 0;
 
     [JsonProperty]
-    internal bool host = false;
-    [JsonProperty]
-    internal bool multiBoxSynchronizePath = true;
+    public MultiboxUtility.MultiboxConfiguration multibox = new();
 
     public IEnumerable<string> ConfigNames => this.profileByName.Keys;
      
@@ -364,10 +355,13 @@ public class ConfigurationMain
         
         public override Type BindToType(string? assemblyName, string typeName)
         {
-            bool isInternal = (assemblyName?.StartsWith("AutoDuty") ?? false);
+            bool isInternal = assemblyName?.StartsWith("AutoDuty") ?? false;
 
             if (isInternal)
             {
+                if (typeName.Contains("AutoDuty.Data.Classes+PathActionCondition"))
+                    typeName = typeName.Replace("AutoDuty.Data.Classes+PathActionCondition", "AutoDuty.Data.PathActionCondition");
+
                 Type? type = typeof(Configuration).Assembly.GetType(typeName);
                 if (type != null)
                     return type;
@@ -472,7 +466,7 @@ public class Configuration
         {
             this.hideOverlayWhenStopped = value;
             if (Plugin.Overlay != null) 
-                SchedulerHelper.ScheduleAction("LockOverlaySetter", () => Plugin.Overlay.IsOpen = !value || Plugin.states.HasAnyFlag(PluginState.Looping, PluginState.Navigating), () => Plugin.Overlay != null);
+                SchedulerHelper.ScheduleAction("LockOverlaySetter", () => Plugin.Overlay.IsOpen = !value || Plugin.States.HasAnyFlag(PluginState.Looping, PluginState.Navigating), () => Plugin.Overlay != null);
         }
     }
     internal bool lockOverlay = false;
@@ -549,7 +543,7 @@ public class Configuration
     #region RSR
 
     public RotationSolverRebornIPC.TargetHostileType RSR_TargetHostileType    = RotationSolverRebornIPC.TargetHostileType.AllTargetsCanAttack;
-    public RotationSolverRebornIPC.TargetingType     RSR_TargetingTypeTank    = RotationSolverRebornIPC.TargetingType.HighMaxHP;
+    public RotationSolverRebornIPC.TargetingType     RSR_TargetingTypeTank    = RotationSolverRebornIPC.TargetingType.HighHP;
     public RotationSolverRebornIPC.TargetingType     RSR_TargetingTypeNonTank = RotationSolverRebornIPC.TargetingType.LowHP;
     #endregion
 
@@ -616,12 +610,14 @@ public class Configuration
     public int        StuckReturnX                   = 10;
     public bool StuckReturn
     {
-        get => this.stuckReturn && !ConfigurationMain.Instance.MultiBox;
+        get => this.stuckReturn && !MultiboxUtility.Config.MultiBox;
         set => this.stuckReturn = value;
     }
 
     public bool PathDrawEnabled   = false;
     public int  PathDrawStepCount = 5;
+
+    public bool DisableRenderWhileActive = false;
 
     public bool       OverridePartyValidation        = false;
     public bool       UsingAlternativeRotationPlugin = false;
@@ -640,7 +636,7 @@ public class Configuration
 
         unsync ??= this.Unsynced && this.DutyModeEnum.EqualsAny(DutyMode.Raid, DutyMode.Regular, DutyMode.Trial);
 
-        return ConfigurationMain.Instance.MultiBox || unsync.Value && this.TreatUnsyncAsW2W;
+        return MultiboxUtility.Config.MultiBox || unsync.Value && this.TreatUnsyncAsW2W;
     }
 
     public bool LevelingListExperimentalEntries
@@ -739,6 +735,8 @@ public class Configuration
     public int  AutoGCTurninSlotsLeft     = 5;
     public bool AutoGCTurninSlotsLeftBool = false;
     public bool AutoGCTurninUseTicket     = false;
+
+    public bool ArmoireEntrust = false;
 
     public bool TripleTriadRegister;
     public bool TripleTriadSell;
@@ -885,7 +883,7 @@ public static class ConfigTab
             ImGuiHelper.DrawIcon(FontAwesomeIcon.CheckCircle);
         ImGui.PushItemWidth(ImGui.GetContentRegionAvail().X - 180 * ImGuiHelpers.GlobalScale);
         ImGui.SetItemAllowOverlap();
-        using (ImRaii.IEndObject configCombo = ImRaii.Combo("##ConfigCombo", ConfigurationMain.Instance.ActiveProfileName))
+        using (ImRaii.ComboDisposable configCombo = ImRaii.Combo("##ConfigCombo", ConfigurationMain.Instance.ActiveProfileName))
         {
             if (configCombo)
                 foreach (string key in ConfigurationMain.Instance.ConfigNames)
@@ -1006,7 +1004,7 @@ public static class ConfigTab
 
         if (bareProfile)
             ImGuiEx.TextWrapped(Loc.Get("ConfigTab.Profile.BareProfileNote"));
-        using ImRaii.IEndObject _ = ImRaii.Disabled(bareProfile);
+        using ImRaii.DisabledDisposable _ = ImRaii.Disabled(bareProfile);
 
         //Start of Window & Overlay Settings
         ImGui.Spacing();
@@ -1110,7 +1108,7 @@ public static class ConfigTab
             ImGui.Separator();
             ImGui.Spacing();
             ImGui.PushStyleVar(ImGuiStyleVar.SelectableTextAlign, new Vector2(0.5f, 0.5f));
-            bool devHeader = ImGui.Selectable(Loc.Get("ConfigTab.Dev.Header"), devHeaderSelected, ImGuiSelectableFlags.DontClosePopups);
+            bool devHeader = ImGui.Selectable("Dev###DevHeader", devHeaderSelected, ImGuiSelectableFlags.DontClosePopups);
             ImGui.PopStyleVar();
             if (ImGui.IsItemHovered())
                 ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
@@ -1119,397 +1117,48 @@ public static class ConfigTab
 
             if (devHeaderSelected)
             {
-                if (ImGui.Checkbox(Loc.Get("ConfigTab.Dev.UpdatePathsOnStartup") + "##DevUpdatePathsOnStartup", ref ConfigurationMain.Instance.updatePathsOnStartup))
+                if (ImGui.Checkbox("Update Paths On Startup##DevUpdatePathsOnStartup", ref ConfigurationMain.Instance.updatePathsOnStartup))
                     Configuration.Save();
 
-                if (ImGui.Button(Loc.Get("ConfigTab.Dev.PrintModList") + "##DevPrintModList")) 
+                if (ImGui.Button("Print Mod List##DevPrintModList")) 
                     Svc.Log.Info(string.Join("\n", PluginInterface.InstalledPlugins.Where(pl => pl.IsLoaded).GroupBy(pl => pl.Manifest.InstalledFromUrl).OrderByDescending(g => g.Count()).Select(g => g.Key+"\n\t"+string.Join("\n\t", g.Select(pl => pl.Name)))));
-                unsafe
-                {
-                    ImGuiEx.Text(Loc.Get("ConfigTab.Dev.InvitedBy") + InfoProxyPartyInvite.Instance()->InviterName + " | " + InfoProxyPartyInvite.Instance()->InviterWorldId);
-                }
 
-                if (ImGui.CollapsingHeader(Loc.Get("ConfigTab.Dev.DutySupport.Header") + "##DevDutySupport")) //ImGui.Button("check duty support?"))
-                    if(GenericHelpers.TryGetAddonMaster<AddonMaster.DawnStory>(out AddonMaster.DawnStory? m))
-                        if (m.IsAddonReady)
-                        {
-                            ImGuiEx.Text(Loc.Get("ConfigTab.Dev.DutySupport.Selected") + m.Reader.CurrentSelection);
-
-                            ImGuiEx.Text(Loc.Get("ConfigTab.Dev.DutySupport.Cnt") + m.Reader.EntryCount);
-                            foreach (AddonMaster.DawnStory.Entry? x in m.Entries)
-                            {
-                                ImGuiEx.Text($"{x.Name} / {x.ReaderEntry.Callback} / {x.Index}");
-                                if (ImGuiEx.HoveredAndClicked() && x.Status != 2)
-                                    x.Select();
-                            }
-                        }
-
-                if (ImGui.CollapsingHeader(Loc.Get("ConfigTab.Dev.Squadron.Header") + "##DevSquadron"))
-                    unsafe
-                    {
-                        if (GenericHelpers.TryGetAddonByName("GcArmyCapture", out AtkUnitBase* armyCaptureAtk) && GenericHelpers.IsAddonReady(armyCaptureAtk))
-                        {
-                            ImGui.Indent();
-                            if (ImGui.CollapsingHeader(Loc.Get("ConfigTab.Dev.Squadron.Duties") + "##DevSquadronDuties"))
-                            {
-                                ReaderGCArmyCapture armyCapture = new(armyCaptureAtk);
-                                ImGui.Text($"{armyCapture.PlayerCharLvl} ({armyCapture.PlayerCharIlvl}) {armyCapture.PlayerCharName}");
-                                ImGui.Columns(6);
-
-                                ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Enabled"));
-                                ImGui.NextColumn();
-                                ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Completed"));
-                                ImGui.NextColumn();
-
-                                ImGui.NextColumn();
-                                ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Name"));
-                                ImGui.NextColumn();
-                                ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Level"));
-                                ImGui.NextColumn();
-                                ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Synced"));
-                                ImGui.NextColumn();
-
-
-                                foreach (ReaderGCArmyCapture.DungeonInfo dungeon in armyCapture.Entries)
-                                {
-                                    bool unk0 = dungeon.Unk0;
-                                    ImGui.Checkbox(string.Empty, ref unk0);
-                                    ImGui.NextColumn();
-                                    bool unk1 = dungeon.Completed;
-                                    ImGui.Checkbox(string.Empty, ref unk1);
-                                    ImGui.NextColumn();
-                                    ImGui.Text(dungeon.Unk2.ToString());
-                                    ImGui.NextColumn();
-                                    ImGui.Text(dungeon.Name.TextValue);
-                                    ImGui.NextColumn();
-                                    ImGui.Text(dungeon.Level);
-                                    ImGui.NextColumn();
-                                    bool synced = dungeon.Synced;
-                                    ImGui.Checkbox(string.Empty, ref synced);
-                                    ImGui.NextColumn();
-                                }
-                                ImGui.Columns(1);
-                            }
-                            if (ImGui.CollapsingHeader(Loc.Get("ConfigTab.Dev.Squadron.AvailableMembers") + "##DevGCArmyMembers"))
-                                if (GenericHelpers.TryGetAddonByName("GcArmyMemberList", out AtkUnitBase* armyMemberListAtk) && GenericHelpers.IsAddonReady(armyMemberListAtk))
-                                {
-                                    ReaderGCArmyMemberList armyMemberList = new(armyMemberListAtk);
-
-                                    ImGui.Columns(13);
-
-
-                                    ImGui.NextColumn();
-                                    ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Selected"));
-                                    ImGui.NextColumn();
-                                    ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Name"));
-                                    ImGui.NextColumn();
-                                    ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Class"));
-                                    ImGui.NextColumn();
-                                    ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.ClassId"));
-                                    ImGui.NextColumn();
-                                    ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Level"));
-                                    ImGui.NextColumn();
-                                    ImGui.NextColumn();
-                                    ImGui.NextColumn();
-                                    ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Physical"));
-                                    ImGui.NextColumn();
-                                    ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Mental"));
-                                    ImGui.NextColumn();
-                                    ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Tactical"));
-                                    ImGui.NextColumn();
-                                    ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Chemistry"));
-                                    ImGui.NextColumn();
-                                    ImGui.Text(Loc.Get("ConfigTab.Dev.Squadron.Columns.Tactics"));
-                                    ImGui.NextColumn();
-
-
-                                    foreach (ReaderGCArmyMemberList.MemberInfo? member in armyMemberList.Entries)
-                                    {
-                                        ImGui.Text(member.Unk0.ToString());
-                                        ImGui.NextColumn();
-                                        ImGui.Text(member.Selected.ToString());
-                                        ImGui.NextColumn();
-                                        ImGui.Text(member.Name);
-                                        ImGui.NextColumn();
-                                        ImGui.Text(member.Class);
-                                        ImGui.NextColumn();
-                                        ImGui.Text($"{member.ClassId} ({(ReaderGCArmyMemberList.SquadronClassType)(byte) member.ClassId})");
-                                        ImGui.NextColumn();
-                                        ImGui.Text(member.Level.ToString());
-                                        ImGui.NextColumn();
-                                        ImGui.Text(member.Unk3.ToString());
-                                        ImGui.NextColumn();
-                                        ImGui.Text(member.Unk4.ToString());
-                                        ImGui.NextColumn();
-                                        ImGui.Text(member.Physical.ToString());
-                                        ImGui.NextColumn();
-                                        ImGui.Text(member.Mental.ToString());
-                                        ImGui.NextColumn();
-                                        ImGui.Text(member.Tactical.ToString());
-                                        ImGui.NextColumn();
-                                        ImGui.Text(member.Chemistry.ToString());
-                                        ImGui.NextColumn();
-                                        ImGui.Text(member.Tactics.ToString());
-                                        ImGui.NextColumn();
-                                    }
-
-                                    ImGui.Columns(1);
-                                }
-
-                            ImGui.Unindent();
-                        }
-                    }
-
-                if (ImGui.CollapsingHeader(Loc.Get("ConfigTab.Dev.TTCards.Header") + "##DevAvailableTTShop"))
-                    unsafe
-                    {
-                        if (GenericHelpers.TryGetAddonByName("TripleTriadCoinExchange", out AtkUnitBase* exchangeAddon))
-                            if (exchangeAddon->IsReady)
-                            {
-                                ReaderTripleTriadCoinExchange exchange = new(exchangeAddon);
-
-                                ImGuiEx.Text(Loc.Get("ConfigTab.Dev.TTCards.Cnt") + exchange.EntryCount);
-                                foreach (ReaderTripleTriadCoinExchange.CardEntry? x in exchange.Entries)
-                                {
-                                    ImGuiEx.Text($"({x.Id}) {x.Name} | {x.Count} | {x.Value} | {x.InDeck}");
-                                    if (ImGuiEx.HoveredAndClicked())
-                                    {
-                                        //x.Select();
-                                    }
-                                }
-                            }
-                    }
-
-                if (ImGui.CollapsingHeader(Loc.Get("ConfigTab.Dev.Partycheck.Header") + "##DevPartyInfo"))
-                {
-                    ImGui.Indent();
-                    unsafe
-                    {
-                        ImGui.Text(Loc.Get("ConfigTab.Dev.Partycheck.PartySize") + Svc.Party.Count);
-                    
-                        bool healer   = false;
-                        bool tank     = false;
-                        int  dpsCount = 0;
-
-                        foreach (IPartyMember? item in Svc.Party)
-                        {
-                            ImGui.Text($"{item.ClassJob.ValueNullable?.Role} {((Job) item.ClassJob.RowId)} {((Job)item.ClassJob.RowId).GetCombatRole()}");
-                            switch (item.ClassJob.ValueNullable?.Role)
-                            {
-                                case 1:
-                                    tank = true;
-                                    break;
-                                case 2:
-                                case 3:
-                                    dpsCount++;
-                                    break;
-                                case 4:
-                                    healer = true;
-                                    break;
-                                default:
-                                    break;
-                            }
-                        }
-                        ImGui.NewLine();
-                        ImGui.Text(Loc.Get("ConfigTab.Dev.Partycheck.Valid") + (tank && healer && dpsCount > 1));
-                        ImGui.NewLine();
-                        foreach (UniversalPartyMember member in UniversalParty.Members)
-                        {
-                            ImGui.Text($"{member.ClassJob} {member.ClassJob.GetCombatRole()}");
-                        }
-                        ImGui.NewLine();
-
-                        foreach (PartyMember member in GroupManager.Instance()->MainGroup.PartyMembers)
-                        {
-                            ImGui.Text($"{(Job) member.ClassJob} {((Job) member.ClassJob).GetCombatRole()}");
-                        }
-                        ImGui.NewLine();
-                        try
-                        {
-                            InfoProxyPartyMember* instance = InfoProxyPartyMember.Instance();
-                            ImGui.Text(instance->EntryCount.ToString());
-                            ImGui.Text(instance->GetEntryCount().ToString());
-
-                            for (uint i = 0; i < instance->GetEntryCount(); i++)
-                            {
-                                InfoProxyCommonList.CharacterData* characterData = instance->GetEntry(i);
-                                ImGui.Text($"{(Job) characterData->Job} {((Job)characterData->Job).GetCombatRole()}");
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Svc.Log.Error(ex.ToString());
-                        }
-                    }
-                    ImGui.Unindent();
-                }
-
-                if (ImGui.CollapsingHeader(Loc.Get("ConfigTab.Dev.BLU.Header") + "##DevBlueLoadout"))
-                {
-                    unsafe
-                    {
-                        Span<uint> blu = ActionManager.Instance()->BlueMageActions;
-                        foreach (uint u in blu)
-                        {
-                            if (u != 0)
-                            {
-                                if (BLUHelper.spellsById.TryGetValue(BLUHelper.NormalToAoz(u), out BLUHelper.BLUSpell? spell))
-                                {
-                                    ImGui.AlignTextToFramePadding();
-                                    ImGui.Text($"{u}: {BLUHelper.NormalToAoz(u)} {spell.Entry} {spell.Name}");
-                                    ImGui.SameLine();
-                                    if (ImGui.Button(Loc.Get("ConfigTab.Dev.BLU.Unload") + $"##DevBlueLoadoutUnload_{u}"))
-                                        BLUHelper.SpellLoadoutOut(spell.Entry);
-                                }
-
-                            } else
-                            {
-                                ImGui.Text(Loc.Get("ConfigTab.Dev.BLU.NothingLoaded"));
-                                ImGui.SameLine();
-                                if (ImGui.Button(Loc.Get("ConfigTab.Dev.BLU.Load") + "##DevBlueLoadoutLoad"))
-                                {
-                                    BLUHelper.SpellLoadoutIn((byte)Random.Shared.Next(1, 124));
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (ImGui.CollapsingHeader(Loc.Get("ConfigTab.Dev.RetainerPrices.Header") + "##DevRetainerPricesCheck"))
-                {
-                    unsafe
-                    {
-                        ImGui.Indent();
-
-
-                        InventoryContainer* container = InventoryManager.Instance()->GetInventoryContainer(InventoryType.RetainerMarket);
-                        Span<ulong>         prices    = InventoryManager.Instance()->RetainerMarketPrices;
-                        ImGui.Columns(2);
-
-                        for (int i = 0; i < container->Size; i++)
-                        {
-                            InventoryItem item = container->Items[i];
-                            ImGui.Text(item.Quantity.ToString());
-                            ImGui.NextColumn();
-                            ulong price = prices[i];
-                            ImGuiEx.Text(price.ToString());
-                            ImGui.NextColumn();
-                        }
-
-                        ImGui.Columns();
-                        ImGui.Unindent();
-                    }
-                }
-
-                if (ImGui.CollapsingHeader(Loc.Get("ConfigTab.Dev.Buddy.Header") + "##DevBuddyChecks"))
-                {
-                    unsafe
-                    {
-                        Span<Buddy.BuddyMember> span = new(UIState.Instance()->Buddy.DutyHelperInfo.DutyHelpers, 7);
-                        ImGui.Columns(3);
-                        foreach (Buddy.BuddyMember member in span)
-                        {
-                            ImGui.Text(member.DataId.ToString());
-                            ImGui.NextColumn();
-                            ImGui.Text(member.EntityId.ToString());
-                            ImGui.NextColumn();
-                            ImGui.Text(member.Synced.ToString());
-                            ImGui.NextColumn();
-                        }
-                        ImGui.Columns(1);
-                        ImGui.Text($"Party {Svc.Party.Length}");
-                        ImGui.Text($"Party {PartyHelper.GetPartyMembers().Count}");
-                        ImGui.Text($"Party {PartyHelper.GetPartyMembers().Skip(1).FirstOrDefault()?.ObjectKind}");
-                        ImGui.Text($"Party {PartyHelper.GetPartyMembers().Skip(1).FirstOrDefault()?.BaseId}");
-                        ImGui.Text($"Party {PartyHelper.GetPartyMembers().Skip(2).FirstOrDefault()?.BaseId}");
-                        ImGui.Text($"Party {PartyHelper.GetPartyMembers().Skip(3).FirstOrDefault()?.BaseId}");
-                        ImGui.Text($"Buddies: {Svc.Buddies.Length}");
-                        ImGui.Text($"Buddies: {Svc.Buddies.Count}");
-                        ImGui.Text($"Pet: {Svc.Buddies.PetBuddy?.GameObject?.Name}");
-                        ImGui.Text($"Pet: {Svc.Buddies.PetBuddy?.GameObject?.Name}");
-                        ImGui.Text($"Companion: {Svc.Buddies.CompanionBuddy?.GameObject?.Name}");
-                    }
-                }
-
-
-                if(ImGui.Button(Loc.Get("ConfigTab.Dev.Actions.CheckAction") + "##DevCheckActionStatus"))
-                    unsafe
-                    {
-                        Svc.Log.Warning(ActionManager.Instance()->GetActionStatus(ActionType.Action, 23282).ToString());
-                    }
-                ImGui.SameLine();
-                if (ImGui.Button(Loc.Get("ConfigTab.Dev.Actions.CheckAction2") + "##DevCheckActionStatus2"))
-                    unsafe
-                    {
-                        Svc.Log.Warning(ActionManager.Instance()->GetActionStatus(ActionType.Action, 23277).ToString());
-                    }
-
-                if (ImGui.Button(Loc.Get("ConfigTab.Dev.Actions.Return") + "##DevReturnButton"))
-                    unsafe
-                    {
-                        VNavmesh_IPCSubscriber.Path_Stop();
-                        ActionManager.Instance()->UseAction(ActionType.Action, 6);
-                    }
-
-                if (ImGui.Button(Loc.Get("ConfigTab.Dev.Actions.RotationOn") + "##DevRotationOn")) 
+                if (ImGui.Button("Rotation On##DevRotationOn")) 
                     Plugin.SetRotationPluginSettings(true, ignoreConfig: true, ignoreTimer: true);
 
                 ImGui.SameLine();
-                if (ImGui.Button(Loc.Get("ConfigTab.Dev.Actions.RotationOff") + "##DevRotationoff"))
+                if (ImGui.Button("Rotation Off##DevRotationOff"))
                 {
                     Plugin.SetRotationPluginSettings(false, ignoreConfig: true, ignoreTimer: true);
                     if(Wrath_IPCSubscriber.IsEnabled)
                         Wrath_IPCSubscriber.Release();
                 }
 
-                if (ImGui.Button(Loc.Get("ConfigTab.Dev.Actions.BetweenLoopActions") + "##DevBetweenLoops"))
+                if (ImGui.Button("Between Loop Actions##DevBetweenLoops"))
                 {
                     Plugin.CurrentTerritoryContent =  ContentHelper.DictionaryContent.Values.First();
-                    Plugin.states                  |= PluginState.Other;
+                    Plugin.States                  |= PluginState.Other;
                     Plugin.LoopTasks(false);
                 }
 
-                if (ImGui.Button(Loc.Get("ConfigTab.Dev.Actions.BossLootTest") + "##DevBossLootTest"))
+                if (ImGui.Button("Boss Loot Test##DevBossLootTest"))
                 {
                     IEnumerable<IGameObject> treasures = ObjectHelper.GetObjectsByObjectKind(Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Treasure)?.
                                                                       Where(x => ObjectHelper.BelowDistanceToPoint(x.Position, Player.Position, 50, 10)) ?? [];
                     Svc.Log.Debug(treasures.Count() + "\n" + string.Join("\n", treasures.Select(igo => igo.Position.ToString())));
                 }
 
-                if (ImGui.CollapsingHeader(Loc.Get("ConfigTab.Dev.Teleport.Header") + "##DevTPPlay"))
+                unsafe
                 {
-                    ImGui.Indent();
-                    if (ImGui.CollapsingHeader(Loc.Get("ConfigTab.Dev.Teleport.Warps") + "##DevWarps"))
-                    {
-                        ImGui.Indent();
-                        foreach (Warp warp in Svc.Data.GameData.GetExcelSheet<Warp>()!)
-                        {
-                            if (warp.TerritoryType.RowId != 152)
-                                continue;
+                    //RaptureAtkModule.Instance().item
+                }
 
-                            if (ImGui.CollapsingHeader($"{warp.Name} {warp.Question} to {warp.TerritoryType.ValueNullable?.PlaceName.ValueNullable?.Name.ToString()}##{warp.RowId}"))
-                                if (warp.PopRange.ValueNullable is { } level)
-                                {
-                                    ImGui.Text($"{level.X} {level.Y} {level.Z} in {level.Territory.ValueNullable?.PlaceName.ValueNullable?.Name.ToString()}");
-                                    ImGui.Text($"{(new Vector3(level.X, level.Y, level.Z) - Player.Position)}");
-                                }
-                        }
-
-                        ImGui.Unindent();
-                    }
-
-                    if (ImGui.CollapsingHeader(Loc.Get("ConfigTab.Dev.Teleport.LevelTest")))
-                        foreach ((Level lvl, Vector3, Vector3) level in Svc.Data.GameData.GetExcelSheet<Level>()!.Where(lvl => lvl.Territory.RowId == 152)
-                                                                           .Select(lvl => (lvl, (new Vector3(lvl.X, lvl.Y, lvl.Z))))
-                                                                           .Select(tuple => (tuple.lvl, tuple.Item2, (tuple.Item2 - Player.Position))).OrderBy(lvl => lvl.Item3.LengthSquared()))
-                            ImGui.Text($"{level.lvl.RowId} {level.Item2} {level.Item3} {string.Join(" | ", level.lvl.Object.GetType().GenericTypeArguments.Select(t => t.FullName))}: {level.lvl.Object.RowId}");
-
+                if (ImGui.CollapsingHeader("Sheet Check"))
+                {
                     ImGuiEx.Text($"{typeof(Achievement).Assembly.GetTypes().Where(x => x.FullName?.StartsWith("Lumina.Excel.Sheets") ?? false).
-                                                        Select(x => (x, x.GetProperties().Where(f => f.PropertyType.Name == "RowRef`1" && f.PropertyType.GenericTypeArguments[0].FullName == typeof(Map).FullName))).
+                                                        Select(x => (x, x.GetProperties().Where(f => f.PropertyType.Name == "RowRef`1" && f.PropertyType.GenericTypeArguments[0] == typeof(Tutorial)))).
                                                         Where(x => x.Item2.Any()).
                                                         Select(x => $"{x.x} references {x.Item2.Select(pi => pi.Name).Print(", ")}").Print("\n")}");
-                    ImGui.Unindent();
                 }
             }
         }
@@ -1851,21 +1500,21 @@ public static class ConfigTab
             {
                 ImGui.SameLine();
                 int rebuildX = Configuration.RebuildNavmeshAfterStuckXTimes;
-                if(ImGui.InputInt(Loc.Get("ConfigTab.Duty.RebuildNavmeshTimes"), ref rebuildX, 1))
+                if(ImGui.InputInt(Loc.Get("ConfigTab.Duty.RebuildNavmeshTimes") + "###RebuildTimesConfig", ref rebuildX, 1))
                 {
                     Configuration.RebuildNavmeshAfterStuckXTimes = (byte) Math.Clamp(rebuildX, byte.MinValue+1, byte.MaxValue);
                     Configuration.Save();
                 }
             }
 
-            if (ImGui.Checkbox(Loc.Get("ConfigTab.Duty.UseReturnWhenStuck"), ref Configuration.stuckReturn))
+            if (ImGui.Checkbox(Loc.Get("ConfigTab.Duty.UseReturnWhenStuck") + "###UseReturnConfig", ref Configuration.stuckReturn))
                 Configuration.Save();
 
             if (Configuration.StuckReturn)
             {
                 ImGui.SameLine();
                 int returnX = Configuration.StuckReturnX;
-                if (ImGui.InputInt(Loc.Get("ConfigTab.Duty.ReturnTimes"), ref returnX, 1))
+                if (ImGui.InputInt(Loc.Get("ConfigTab.Duty.ReturnTimes") + "###ReturnTimesConfig", ref returnX, 1))
                 {
                     Configuration.StuckReturnX = (byte)Math.Clamp(returnX, byte.MinValue + 1, byte.MaxValue);
                     Configuration.Save();
@@ -1890,6 +1539,9 @@ public static class ConfigTab
                 ImGui.Unindent();
             }
 
+            if (ImGui.Checkbox(Loc.Get("ConfigTab.Duty.DisableRenderWhileActive"), ref Configuration.DisableRenderWhileActive))
+                Configuration.Save();
+            ImGuiComponents.HelpMarker(Loc.Get("ConfigTab.Duty.DisableRenderWhileActiveHelp"));
 
 
             ImGui.PushStyleVar(ImGuiStyleVar.SelectableTextAlign, new Vector2(0.5f, 0.5f));
@@ -1908,7 +1560,8 @@ public static class ConfigTab
 
 
                 ImGui.BeginListBox("##W2WConfig", new System.Numerics.Vector2(ImGui.GetContentRegionAvail().X, 300));
-                JobWithRoleHelper.DrawCategory(JobWithRole.All, ref Configuration.W2WJobs);
+                if(JobWithRoleHelper.DrawCategory(JobWithRole.All, ref Configuration.W2WJobs))
+                    Configuration.Save();
                 ImGui.EndListBox();
             }
 
@@ -1974,10 +1627,10 @@ public static class ConfigTab
                 {
                     ImGui.SameLine(0, 5);
                     ImGui.PushItemWidth(ImGui.GetContentRegionAvail().X);
-                    if (ImGui.BeginCombo("##RetireLocation", Configuration.RetireLocationEnum.ToLocalizedString("RetireLocation")))
+                    if (ImGui.BeginCombo("##RetireLocation", Configuration.RetireLocationEnum.ToLocalizedString()))
                     {
                         foreach (RetireLocation retireLocation in Enum.GetValues(typeof(RetireLocation)))
-                            if (ImGui.Selectable(retireLocation.ToLocalizedString("RetireLocation"), Configuration.RetireLocationEnum == retireLocation))
+                            if (ImGui.Selectable(retireLocation.ToLocalizedString(), Configuration.RetireLocationEnum == retireLocation))
                             {
                                 Configuration.RetireLocationEnum = retireLocation;
                                 Configuration.Save();
@@ -2482,7 +2135,7 @@ public static class ConfigTab
                         for (int index = 0; index < values.Length; index++)
                         {
                             bool   x            = Bitmask.IsBitSet(Configuration.AutoDesynthCategories, index);
-                            string categoryName = values[index].ToLocalizedString("DesynthCategory");
+                            string categoryName = values[index].ToLocalizedString();
                             if (ImGui.Checkbox(categoryName + $"##DesynthCategory{index}", ref x))
                                 if (x)
                                     Bitmask.SetBit(ref Configuration.AutoDesynthCategories, index);
@@ -2584,7 +2237,11 @@ public static class ConfigTab
                 }
 
                 ImGui.Columns(1);
-                
+
+                if(ImGui.Checkbox(Loc.Get("ConfigTab.BetweenLoop.ArmoireEntrust") + "##ArmoireEntrust", ref Configuration.ArmoireEntrust))
+                    Configuration.Save();
+                ImGuiComponents.HelpMarker(Loc.Get("ConfigTab.BetweenLoop.ArmoireEntrustHelp"));
+
 
                 using (ImGuiHelper.RequiresPlugin(ExternalPlugin.AutoRetainer, "AR", inline: true))
                 {
@@ -2596,10 +2253,10 @@ public static class ConfigTab
                     ImGui.Indent();
                     ImGui.Text(Loc.Get("ConfigTab.BetweenLoop.PreferredSummoningBell"));
                     ImGuiComponents.HelpMarker(Loc.Get("ConfigTab.BetweenLoop.PreferredSummoningBellHelp"));
-                    if (ImGui.BeginCombo("##PreferredBell", Configuration.PreferredSummoningBellEnum.ToLocalizedString("SummoningBellLocations")))
+                    if (ImGui.BeginCombo("##PreferredBell", Configuration.PreferredSummoningBellEnum.ToLocalizedString()))
                     {
                         foreach (SummoningBellLocations summoningBells in Enum.GetValues(typeof(SummoningBellLocations)))
-                            if (ImGui.Selectable(summoningBells.ToLocalizedString("SummoningBellLocations")))
+                            if (ImGui.Selectable(summoningBells.ToLocalizedString()))
                             {
                                 Configuration.PreferredSummoningBellEnum = summoningBells;
                                 Configuration.Save();
@@ -2791,11 +2448,11 @@ public static class ConfigTab
                 ImGui.Text(Loc.Get("ConfigTab.Termination.OnCompletionOfAllLoops"));
                 ImGui.SameLine(0, 10);
                 ImGui.PushItemWidth(ImGui.GetContentRegionAvail().X);
-                if (ImGui.BeginCombo("##ConfigTerminationMethod", Configuration.TerminationMethodEnum.ToLocalizedString("TerminationMode")))
+                if (ImGui.BeginCombo("##ConfigTerminationMethod", Configuration.TerminationMethodEnum.ToLocalizedString()))
                 {
                     foreach (TerminationMode terminationMode in Enum.GetValues(typeof(TerminationMode)))
                         if (terminationMode != TerminationMode.Kill_PC || OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
-                            if (ImGui.Selectable(terminationMode.ToLocalizedString("TerminationMode"), Configuration.TerminationMethodEnum == terminationMode))
+                            if (ImGui.Selectable(terminationMode.ToLocalizedString(), Configuration.TerminationMethodEnum == terminationMode))
                             {
                                 Configuration.TerminationMethodEnum = terminationMode;
                                 Configuration.Save();
@@ -2838,7 +2495,7 @@ public static class ConfigTab
             uint text     = ImGui.GetColorU32(ImGuiCol.Text);
             uint disabled = ImGui.GetColorU32(ImGuiCol.TextDisabled);
 
-            TransportType transportType = MultiboxUtility.TransportType;
+            TransportType transportType = MultiboxUtility.Config.TransportType;
             using (ImRaii.PushColor(ImGuiCol.Text, transportType == TransportType.NamedPipe ? text : disabled))
             {
                 ImGui.TextWrapped(Loc.Get("ConfigTab.Multiboxing.NamedPipes"));
@@ -2860,19 +2517,19 @@ public static class ConfigTab
             ImGuiEx.TextWrapped(Loc.Get("ConfigTab.Multiboxing.Step7"));
             ImGuiEx.TextWrapped(Loc.Get("ConfigTab.Multiboxing.Step8"));
 
-            bool multiBox = ConfigurationMain.Instance.multiBox;
-            if (ImGui.Checkbox(nameof(ConfigurationMain.MultiBox), ref multiBox))
+            bool multiBox = MultiboxUtility.Config.MultiBox;
+            if (ImGui.Checkbox(nameof(MultiboxUtility.Config.MultiBox), ref multiBox))
             {
-                ConfigurationMain.Instance.MultiBox = multiBox;
+                MultiboxUtility.Config.MultiBox = multiBox;
                 Configuration.Save();
             }
 
-            using(ImRaii.Disabled(ConfigurationMain.Instance.MultiBox))
+            using(ImRaii.Disabled(MultiboxUtility.Config.MultiBox))
             {
                 ImGui.Indent();
                 if(ImGuiEx.EnumCombo(Loc.Get("ConfigTab.Multiboxing.TransportType"), ref transportType))
                 {
-                    MultiboxUtility.TransportType = transportType;
+                    MultiboxUtility.Config.TransportType = transportType;
                     Configuration.Save();
                 }
 
@@ -2882,33 +2539,33 @@ public static class ConfigTab
                 {
                     case TransportType.NamedPipe:
                     {
-                        string pipeName = MultiboxUtility.PipeName;
+                        string pipeName = MultiboxUtility.Config.PipeName;
                         if(ImGui.InputText(Loc.Get("ConfigTab.Multiboxing.PipeName"), ref pipeName))
                         {
-                            MultiboxUtility.PipeName = pipeName;
+                            MultiboxUtility.Config.PipeName = pipeName;
                             Configuration.Save();
                         }
 
                         ImGui.SameLine();
                         if (ImGui.Button($"{Loc.Get("ConfigTab.Multiboxing.Reset")}##MultiboxResetPipeName"))
                         {
-                            MultiboxUtility.PipeName = "AutoDutyPipe";
+                            MultiboxUtility.Config.PipeName = "AutoDutyPipe";
                                 Configuration.Save();
                         }
 
-                        if (!ConfigurationMain.Instance.host)
+                        if (!MultiboxUtility.Config.Host)
                         {
-                            string serverName = MultiboxUtility.ServerName;
+                            string serverName = MultiboxUtility.Config.ServerName;
                             if (ImGui.InputText(Loc.Get("ConfigTab.Multiboxing.ServerName"), ref serverName))
                             {
-                                MultiboxUtility.ServerName = serverName;
+                                MultiboxUtility.Config.ServerName = serverName;
                                 Configuration.Save();
                             }
 
                             ImGui.SameLine();
                             if (ImGui.Button($"{Loc.Get("ConfigTab.Multiboxing.Reset")}##MultiboxResetServerName"))
                             {
-                                MultiboxUtility.ServerName = ".";
+                                MultiboxUtility.Config.ServerName = ".";
                                     Configuration.Save();
                             }
                         }
@@ -2917,34 +2574,34 @@ public static class ConfigTab
                     }
                     case TransportType.Tcp:
                     {
-                        if (!ConfigurationMain.Instance.host)
+                        if (!MultiboxUtility.Config.Host)
                         {
-                            string serverAddress = MultiboxUtility.ServerAddress;
+                            string serverAddress = MultiboxUtility.Config.ServerAddress;
                             if (ImGui.InputText(Loc.Get("ConfigTab.Multiboxing.ServerAddress"), ref serverAddress))
                             {
-                                MultiboxUtility.ServerAddress = serverAddress;
+                                MultiboxUtility.Config.ServerAddress = serverAddress;
                                 Configuration.Save();
                             }
 
                             ImGui.SameLine();
                             if (ImGui.Button($"{Loc.Get("ConfigTab.Multiboxing.Reset")}##MultiboxResetServerAddress"))
                             {
-                                MultiboxUtility.ServerAddress = "127.0.0.1";
+                                MultiboxUtility.Config.ServerAddress = "127.0.0.1";
                                     Configuration.Save();
                             }
                         }
 
-                        int serverPort = MultiboxUtility.ServerPort;
+                        int serverPort = MultiboxUtility.Config.ServerPort;
                         if (ImGui.InputInt(Loc.Get("ConfigTab.Multiboxing.ServerPort"), ref serverPort))
                         {
-                            MultiboxUtility.ServerPort = serverPort;
+                            MultiboxUtility.Config.ServerPort = serverPort;
                             Configuration.Save();
                         }
 
                         ImGui.SameLine();
                         if (ImGui.Button($"{Loc.Get("ConfigTab.Multiboxing.Reset")}##MultiboxResetServerPort"))
                         {
-                            MultiboxUtility.ServerPort = 1716;
+                            MultiboxUtility.Config.ServerPort = 1716;
                                 Configuration.Save();
                         }
 
@@ -2954,22 +2611,31 @@ public static class ConfigTab
                         throw new ArgumentOutOfRangeException();
                 }
 
-                if (ImGui.Checkbox($"{Loc.Get("ConfigTab.Multiboxing.Host")}##MultiboxHost", ref ConfigurationMain.Instance.host))
+                bool host = MultiboxUtility.Config.Host;
+                if (ImGui.Checkbox($"{Loc.Get("ConfigTab.Multiboxing.Host")}##MultiboxHost", ref host))
+                {
+                    MultiboxUtility.Config.Host = host;
                     Configuration.Save();
+                }
 
                 ImGui.Unindent();
             }
 
-            if (ImGui.Checkbox($"{Loc.Get("ConfigTab.Multiboxing.SynchronizePaths")}##MultiboxSynchronizePaths", ref ConfigurationMain.Instance.multiBoxSynchronizePath))
+            bool synchronizePath = MultiboxUtility.Config.SynchronizePath;
+            if (ImGui.Checkbox($"{Loc.Get("ConfigTab.Multiboxing.SynchronizePaths")}##MultiboxSynchronizePaths", ref synchronizePath))
+            {
+                MultiboxUtility.Config.SynchronizePath = synchronizePath;
                 Configuration.Save();
+            }
+
             ImGuiComponents.HelpMarker(Loc.Get("ConfigTab.Multiboxing.SynchronizePathsHelp"));
 
-            if (ConfigurationMain.Instance.MultiBox)
+            if (MultiboxUtility.Config.MultiBox)
             {
                 ImGui.Indent();
                 ImGuiEx.Text(string.Format(Loc.Get("ConfigTab.Multiboxing.Blocking"), MultiboxUtility.stepBlock));
 
-                if(ConfigurationMain.Instance.host)
+                if(MultiboxUtility.Config.Host)
                 {
                     unsafe
                     {
@@ -3117,9 +2783,12 @@ public static class ConfigTab
             foreach (Sounds sound in validSounds)
                 if (ImGui.Selectable(sound.ToName()))
                 {
-                    Configuration.SoundEnum = sound;
-                    UIGlobals.PlaySoundEffect((uint)sound);
-                    Configuration.Save();
+                    unsafe
+                    {
+                        Configuration.SoundEnum = sound;
+                        UIGlobals.PlaySoundEffect((uint)sound);
+                        Configuration.Save();
+                    }
                 }
 
             ImGui.EndCombo();

@@ -8,6 +8,7 @@ namespace AutoDuty.Helpers
 {
     using System;
     using System.Collections.Generic;
+    using System.Linq;
     using System.Reflection;
 
     public static class ActiveHelper
@@ -38,14 +39,18 @@ namespace AutoDuty.Helpers
                 }
             }
         }
+
+        public static bool AnyHelperRunning() => 
+            activeHelpers.Any(h => h.CurState == ActionState.Running);
     }
 
     internal interface IActiveHelper
     {
-        internal void      StopIfRunning();
-        public   string[]? Commands           { get; init; }
-        public   string?   CommandDescription { get; init; }
-        public   void      OnCommand(string[] args);
+        internal void        StopIfRunning();
+        public   string[]?   Commands           { get; init; }
+        public   string?     CommandDescription { get; init; }
+        public   void        OnCommand(string[] args);
+        public   ActionState CurState { get; set; }
     }
 
     internal abstract class ActiveHelperBase<T> : IActiveHelper where T : ActiveHelperBase<T>, new()
@@ -95,11 +100,12 @@ namespace AutoDuty.Helpers
 
 
             this.InfoLog(this.Name + " started");
-            State         =  ActionState.Running;
-            Plugin.states |= PluginState.Other;
 
-            if (!Plugin.states.HasFlag(PluginState.Looping))
+            if (!Plugin.States.HasFlag(PluginState.Looping) && !ActiveHelper.AnyHelperRunning())
                 Plugin.SetGeneralSettings(false);
+
+            State         =  ActionState.Running;
+            Plugin.States |= PluginState.Other;
 
             if(this.TimeOut > 0)
                 SchedulerHelper.ScheduleAction($"Helper_{this.Name}_TimeOut", this.Stop, this.TimeOut);
@@ -110,6 +116,12 @@ namespace AutoDuty.Helpers
         }
 
         internal static ActionState State  = ActionState.None;
+
+        public ActionState CurState
+        {
+            get => State;
+            set => State = value;
+        }
 
         internal static void ForceStop() => 
             instance?.Stop();
@@ -129,9 +141,6 @@ namespace AutoDuty.Helpers
             if (this.DisplayName != string.Empty)
                 Plugin.action = string.Empty;
 
-            if (!Plugin.states.HasFlag(PluginState.Looping))
-                Plugin.SetGeneralSettings(false);
-
             SchedulerHelper.DescheduleAction($"Helper_{this.Name}_TimeOut");
 
             Svc.Framework.Update += this.HelperStopUpdate;
@@ -144,7 +153,7 @@ namespace AutoDuty.Helpers
 
         protected bool UpdateBase()
         {
-            if (Plugin.states.HasFlag(PluginState.Navigating) || InDungeon)
+            if (Plugin.States.HasFlag(PluginState.Navigating) || InDungeon)
             {
                 this.Stop();
                 return false;
@@ -166,9 +175,9 @@ namespace AutoDuty.Helpers
                 return;
 
             State         =  ActionState.None;
-            Plugin.states &= ~PluginState.Other;
+            Plugin.States &= ~PluginState.Other;
 
-            if (!Plugin.states.HasFlag(PluginState.Looping))
+            if (!Plugin.States.HasFlag(PluginState.Looping) && !ActiveHelper.AnyHelperRunning())
                 Plugin.SetGeneralSettings(true);
             Svc.Framework.Update -= this.HelperStopUpdate;
         }

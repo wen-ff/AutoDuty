@@ -58,7 +58,7 @@ namespace AutoDuty.Windows
         internal static unsafe void Draw()
         {
             SetCurrentTabName("BuildTab");
-            using (ImRaii.Disabled(Plugin.states.HasFlag(PluginState.Navigating) || Plugin.states.HasFlag(PluginState.Looping)))
+            using (ImRaii.Disabled(Plugin.States.HasFlag(PluginState.Navigating) || Plugin.States.HasFlag(PluginState.Looping)))
             {
                 if (InDungeon)
                 {
@@ -80,7 +80,7 @@ namespace AutoDuty.Windows
 
         private static void DrawPathElements()
         {
-            using ImRaii.IEndObject? d = ImRaii.Disabled(!InDungeon || Plugin.Stage > 0 || !Player.Available);
+            using ImRaii.DisabledDisposable d = ImRaii.Disabled(!InDungeon || Plugin.Stage > 0 || !Player.Available);
             ImGui.Text(Loc.Get("BuildTab.BuildPath", Svc.ClientState.TerritoryType, ContentHelper.DictionaryContent.TryGetValue(Svc.ClientState.TerritoryType, out Classes.Content? content) ? content.Name : TerritoryName.GetTerritoryName(Svc.ClientState.TerritoryType)));
 
             ImGui.AlignTextToFramePadding();
@@ -415,14 +415,19 @@ namespace AutoDuty.Windows
                 int delIndex = -1;
                 for (int index = 0; index < _conditions.Count; index++)
                 {
+                    using ImRaii.IdDisposable _ = ImRaii.PushId($"BuildTab_Condition_{index}");
+
                     PathActionCondition condition = _conditions[index];
                     if (ImGuiComponents.IconButton(FontAwesomeIcon.TrashAlt))
                         delIndex = index;
                     ImGui.SameLine();
                     ImGui.AlignTextToFramePadding();
-                    ImGui.Text(Loc.Get("BuildTab.Condition"));
+                    ImGui.Text(condition.ParseKey.ToLocalizedString());
                     ImGui.SameLine();
+                    float indent = ImGui.GetCursorPosX();
+                    ImGui.Indent(indent);
                     condition.DrawConfig();
+                    ImGui.Unindent(indent);
                     ImGui.Separator();
                 }
 
@@ -430,22 +435,9 @@ namespace AutoDuty.Windows
                     _conditions.RemoveAt(delIndex);
 
 
-                ConditionType newConditionType = ConditionType.None;
-                if (ImGuiEx.EnumCombo(Loc.Get("BuildTab.AddNewCondition"), ref newConditionType))
-                {
-                    if (newConditionType != ConditionType.None)
-                    {
-                        _conditions.Add(newConditionType switch
-                        {
-                            ConditionType.Distance => new PathActionConditionDistance(),
-                            ConditionType.ItemCount => new PathActionConditionItemCount(),
-                            ConditionType.ObjectData => new PathActionConditionObjectData(),
-                            ConditionType.Job => new PathActionConditionJob(),
-                            ConditionType.ActionStatus => new PathActionConditionActionStatus(),
-                            _ => throw new ArgumentOutOfRangeException()
-                        });
-                    }
-                }
+                PathActionCondition? actionCondition = PathActionCondition.ConditionSelection();
+                if (actionCondition != null)
+                    _conditions.Add(actionCondition);
             }
         }
 
@@ -550,7 +542,9 @@ namespace AutoDuty.Windows
 
                     if (_duplicateItem)
                     {
-                        Plugin.Actions.Insert(_duplicateItemIndex, Plugin.Actions[_duplicateItemIndex].JSONClone());
+                        PathAction clone = Plugin.Actions[_duplicateItemIndex].JSONClone(ConfigurationMain.JsonSerializerSettings);
+                        if(clone != null)
+                            Plugin.Actions.Insert(_duplicateItemIndex, clone);
                         _duplicateItem = false;
                     }
                 }
@@ -619,23 +613,57 @@ namespace AutoDuty.Windows
             if (_showAddActionUI && _position.LengthSquared() > 0.1f)
             {
                 drawList.AddCircle(_position, 1.25f, 0xFFFFFFFF, thickness: 2);
-                drawList.AddText(_position + Vector3.UnitZ * 1.1f, 0xFFFFFFFF, Loc.Get("BuildTab.PlusZ"), 5f);
-                drawList.AddText(_position + Vector3.UnitZ * -1.1f, 0xFFFFFFFF, Loc.Get("BuildTab.MinusZ"), 5f);
+                drawList.AddText(_position + Vector3.UnitZ * 1.1f, 0xFFFFFFFF, Loc.Get("BuildTab.PlusZ"), 1f);
+                drawList.AddText(_position + Vector3.UnitZ * -1.1f, 0xFFFFFFFF, Loc.Get("BuildTab.MinusZ"), 1f);
 
-                drawList.AddText(_position + Vector3.UnitX * 1.1f,  0xFFFFFFFF, Loc.Get("BuildTab.PlusX"), 5f);
-                drawList.AddText(_position + Vector3.UnitX * -1.1f, 0xFFFFFFFF, Loc.Get("BuildTab.MinusX"), 5f);
+                drawList.AddText(_position + Vector3.UnitX * 1.1f,  0xFFFFFFFF, Loc.Get("BuildTab.PlusX"), 1f);
+                drawList.AddText(_position + Vector3.UnitX * -1.1f, 0xFFFFFFFF, Loc.Get("BuildTab.MinusX"), 1f);
 
                 if(PlayerHelper.IsValid)
                 {
-                    float playerY   = Player.Position.Y;
-                    float ydiff = (_position.Y - playerY);
+                    float   playerY = Player.Position.Y;
+                    float   ydiff   = (_position.Y - playerY);
+                    Vector3 posWithY   = _position.WithY(playerY);
                     if (MathF.Abs(ydiff) > 0.1f)
                     {
-                        drawList.AddText(_position + Vector3.UnitY * MathF.Sign(ydiff), 0xFFFFFFFF, Loc.Get("BuildTab.YDiff") + ydiff.ToString("F3", CultureInfo.CurrentCulture), 5f);
+                        drawList.AddText(_position + Vector3.UnitY * MathF.Sign(ydiff), 0xFFFFFFFF, Loc.Get("BuildTab.YDiff") + ydiff.ToString("F3", CultureInfo.CurrentCulture), 1f);
                         
                         drawList.PathLineTo(_position);
-                        drawList.PathLineTo(_position.WithY(playerY));
+                        drawList.PathLineTo(posWithY);
                         drawList.PathStroke(0xFFFFFFFF);
+                    }
+
+                    float playerX = Player.Position.X;
+                    float xdiff   = (_position.X - playerX);
+                    if (MathF.Abs(xdiff) > 0.1f)
+                    {
+                        drawList.AddText(posWithY + Vector3.UnitY / 2 + Vector3.UnitX * MathF.Sign(xdiff) * -1, 0xFFFFFFFF, Loc.Get("BuildTab.XDiff") + ydiff.ToString("F3", CultureInfo.CurrentCulture), 1f);
+
+                        drawList.PathLineTo(posWithY);
+                        drawList.PathLineTo(posWithY.WithX(playerX));
+                        drawList.PathStroke(0xFFFFFFFF);
+                    }
+
+                    float playerZ = Player.Position.Z;
+                    float zdiff   = (_position.Z - playerZ);
+                    if (MathF.Abs(zdiff) > 0.1f)
+                    {
+                        drawList.AddText(posWithY + Vector3.UnitY / 2 + Vector3.UnitZ * MathF.Sign(zdiff) * -1, 0xFFFFFFFF, Loc.Get("BuildTab.ZDiff") + zdiff.ToString("F3", CultureInfo.CurrentCulture), 1f);
+
+                        drawList.PathLineTo(posWithY);
+                        drawList.PathLineTo(posWithY.WithZ(playerZ));
+                        drawList.PathStroke(0xFFFFFFFF);
+                    }
+
+                    Vector3 diff = (_position - Player.Position);
+                    float   diffL     = diff.Length();
+                    if (MathF.Abs(diffL) > 0.1f)
+                    {
+                        drawList.PathLineTo(_position);
+                        drawList.PathLineTo(Player.Position);
+                        drawList.PathStroke(0xFFFFFFFF);
+
+                        drawList.AddText(_position - Vector3.Normalize(diff), 0xFF00FF00, Loc.Get("BuildTab.Diff") + diffL.ToString("F3", CultureInfo.CurrentCulture), 1f);
                     }
                 }
 

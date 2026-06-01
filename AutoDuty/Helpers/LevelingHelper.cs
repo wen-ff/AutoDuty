@@ -20,47 +20,39 @@ namespace AutoDuty.Helpers
 
         public static readonly uint[] levelingList =
         [
-            1036u, // Sastasha
-            1037u, // TamTara Deepcroft
-            162u,  // Halatali
-            1039u, // The Thousand Maws of Toto-Rak
-            1040u, // Haukke Manor
-            1041u, // Brayflox's Longstop
-            163u,  // Sunken temple of Qarn
-            170u,  // Cutters Cry
-            1042u, // Stone Vigil
-            171u,  // Dzemael Darkhold
-            172u,  //Aurum Vale
-            1043u, // Castrum Meridianum
-            1064u, // Sohm Al
-            1065u, // The Aery
-            1066u, // The Vault
-            1109u, // The Great Gubal Library
-            1142u, // Sirensong Sea
-            1143u, // Bardams Mettle
-            1144u, // Doma Castle
-            1145u, // Castrum Abania
-            837u,  // Holminster
-            821u,  // Dohn Meg
-            823u,  // Qitana
-            836u,  // Malikah's Well
-            822u,  // Mt. Gulg
-            952u,  // Tower of Zot
-            969u,  // Tower of Babil
-            970u,  // Vanaspati
-            974u,  // Ktisis Hyperboreia
-            978u,  // Aitiascope
-            1167u, // Ihuykatumu
-            1193u, // Worqor Zormor
-            1194u, // The Skydeep Cenote
-            1198u, // Vanguard
-            1208u, // Origenics
+            1036u, // 15 Sastasha
+            1037u, // 16 TamTara Deepcroft
+            1039u, // 24 The Thousand Maws of Toto-Rak
+            1041u, // 32 Brayflox's Longstop
+            1303u, // 38 Cutter's Cry
+            1042u, // 41 Stone Vigil
+            1330u, // 44 Dzemael Darkhold
+            1331u, // 47 Aurum Vale
+
+            1142u, // 61 Sirensong Sea
+            1144u, // 67 Doma Castle
+            1145u, // 69 Castrum Abania
+            837u,  // 71 Holminster
+            821u,  // 73 Dohn Mheg
+            823u,  // 75 Qitana
+            836u,  // 77 Malikah's Well
+            822u,  // 79 Mt. Gulg
+            952u,  // 81 Tower of Zot
+            969u,  // 83 Tower of Babil
+            970u,  // 85 Vanaspati,
+            974u,  // 87 Ktisis Hyperboreia
+            978u,  // 89 Aitiascope
+            1167u, // 91 Ihuykatumu
+            1193u, // 93 Worqor Zormor
+            1194u, // 95 The Skydeep Cenote
+            1198u, // 97 Vanguard
+            1208u, // 99 Origenics
         ];
 
         public static readonly uint[] levelingListExperimental =
         [
-            821u, // 73 Dohn Mheg
-            836u, // 77 Malikah's Well
+            1367u, // 63 Shisui of the Violet Tides
+            1143u, // 65 Bardams Mettle
         ];
 
         internal static Content[] LevelingDuties
@@ -71,15 +63,16 @@ namespace AutoDuty.Helpers
                 {
                     IEnumerable<uint> ids = levelingList;
 
-                    if (IPCSubscriber_Common.IsReady("SkipCutscene"))
+                    if (IPCSubscriber_Common.IsReady("SkipCutscene") || Skippy_IPCSubscriber.MSQSkipEnabled())
                     {
                         ids = ids.Concat([
-                            1048u, // 45 Porta Decumana
+                            1048u, // 50 Porta Decumana
                         ]);
                     } else
                     {
                         ids = ids.Concat([
                             1043u, // 50 Castrum Meridianum
+                            1366u, // 51 Dusk Vigil
                             1064u, // 53 Sohm Al
                             1065u, // 55 The Aery
                             1066u, // 57 The Vault

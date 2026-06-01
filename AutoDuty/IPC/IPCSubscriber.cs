@@ -18,6 +18,7 @@ namespace AutoDuty.IPC
     using Helpers;
     using Dalamud.Plugin;
     using ECommons.IPC.Subscribers.RotationSolverReborn;
+    using ECommons.IPC.Subscribers.Skippy;
     using WrathCombo.API;
     using WrathCombo.API.Enum;
 
@@ -57,6 +58,14 @@ namespace AutoDuty.IPC
         internal static bool IsEnabled => IPCSubscriber_Common.IsReady("BossMod") || IPCSubscriber_Common.IsReady("BossModReborn");
 
         public static bool HasModuleByDataId(uint id) => BossMod.HasModuleByDataId(id);
+        public static void DisableModule(string moduleName, bool disable)
+        {
+            if(Configuration.AutoManageBossModAISettings)
+            {
+                Svc.Log.Debug($"BossMod IPC - Disabling Module: {moduleName}, Disable: {disable}");
+                BossMod.DisableModule(moduleName, disable);
+            }
+        }
 
         public static void AddPreset(string name, string preset)
         {
@@ -211,16 +220,6 @@ namespace AutoDuty.IPC
         internal static bool IsEnabled => IPCSubscriber_Common.IsReady("WrathCombo");
         
         /// <summary>
-        ///     Get the current state of the Auto-Rotation setting in Wrath Combo.
-        /// </summary>
-        /// <returns>Whether Auto-Rotation is enabled or disabled</returns>
-        /// <remarks>
-        ///     This is only the state of Auto-Rotation, not whether any combos are
-        ///     enabled in Auto-Mode.
-        /// </remarks>
-        internal static bool GetAutoRotationState => WrathIPCWrapper.GetAutoRotationState();
-
-        /// <summary>
         ///     Checks if the current job has a Single and Multi-Target combo configured
         ///     that are enabled in Auto-Mode.
         /// </summary>
@@ -286,10 +285,12 @@ namespace AutoDuty.IPC
                     DPSRotationMode dpsConfig = Plugin.currentPlayerItemLevelAndClassJob.Value.GetCombatRole() == CombatRole.Tank ?
                                                     Configuration.Wrath_TargetingTank :
                                                     Configuration.Wrath_TargetingNonTank;
-                    WrathIPCWrapper.SetAutoRotationConfigState(_curLease.Value, AutoRotationConfigOption.DPSRotationMode,    dpsConfig);
-                    WrathIPCWrapper.SetAutoRotationConfigState(_curLease.Value, AutoRotationConfigOption.HealerRotationMode, HealerRotationMode.Lowest_Current);
-                    WrathIPCWrapper.SetAutoRotationConfigState(_curLease.Value, AutoRotationConfigOption.DPSAlwaysHardTarget, true);
-                    WrathIPCWrapper.SetAutoRotationConfigState(_curLease.Value, AutoRotationConfigOption.HealerAlwaysHardTarget, true);
+                    WrathIPCWrapper.SetAutoRotationConfigState(_curLease.Value, AutoRotationConfigOption.DPSRotationMode,              dpsConfig);
+                    WrathIPCWrapper.SetAutoRotationConfigState(_curLease.Value, AutoRotationConfigOption.HealerRotationMode,           HealerRotationMode.Lowest_Current);
+                    WrathIPCWrapper.SetAutoRotationConfigState(_curLease.Value, AutoRotationConfigOption.DPSAlwaysHardTarget,          true);
+                    WrathIPCWrapper.SetAutoRotationConfigState(_curLease.Value, AutoRotationConfigOption.HealerAlwaysHardTarget,       true);
+                    WrathIPCWrapper.SetAutoRotationConfigState(_curLease.Value, AutoRotationConfigOption.UnTargetAndDisableForPenalty, true);
+                    WrathIPCWrapper.SetAutoRotationConfigState(_curLease.Value, AutoRotationConfigOption.IgnoreRangeInBoss,            true);
                 }
             }
         }
@@ -367,11 +368,20 @@ namespace AutoDuty.IPC
         public static void RotationStop() => RotationSolverReborn.ChangeOperatingMode(RotationSolverRebornIPC.StateCommandType.Off);
     }
 
+    public static class Skippy_IPCSubscriber
+    {
+        internal static bool IsEnabled => IPCSubscriber_Common.IsReady("Skippy") && Skippy.IsEnabled();
+        public static Dictionary<string, bool> GetConfig() => Skippy.GetConfig();
+        public static bool MSQSkipEnabled() => 
+            IsEnabled && Skippy.GetSkippedCategories().Contains(SkippyIPC.SkippedCategory.SkipMSQRoulette);
+    }
+
+
     internal class IPCSubscriber_Common
     {
         internal static bool IsReady(string pluginName) => DalamudReflector.TryGetDalamudPlugin(pluginName, out _, false, true);
 
-        internal static Version Version(string pluginName) => DalamudReflector.TryGetDalamudPlugin(pluginName, out IDalamudPlugin dalamudPlugin, false, true) ? dalamudPlugin.GetType().Assembly.GetName().Version : new Version(0, 0, 0, 0);
+        internal static Version Version(string pluginName) => DalamudReflector.TryGetDalamudPlugin(pluginName, out object dalamudPlugin, false, true) ? dalamudPlugin.GetType().Assembly.GetName().Version : new Version(0, 0, 0, 0);
 
         internal static void DisposeAll(EzIPCDisposalToken[] _disposalTokens)
         {

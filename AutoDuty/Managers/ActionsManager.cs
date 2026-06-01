@@ -22,12 +22,14 @@ using static AutoDuty.Helpers.PlayerHelper;
 
 namespace AutoDuty.Managers
 {
+    using ECommons.ExcelServices;
+    using FFXIVClientStructs.FFXIV.Client.Game.Object;
+    using global::AutoDuty.Properties;
     using System;
     using System.Collections.Generic;
     using System.Linq;
-    using ECommons.ExcelServices;
-    using FFXIVClientStructs.FFXIV.Client.Game.Object;
     using System.Reflection;
+    using ObjectKind = Dalamud.Game.ClientState.Objects.Enums.ObjectKind;
 
     internal class ActionsManager(AutoDuty plugin, TaskManager taskManager)
     {
@@ -41,11 +43,13 @@ namespace AutoDuty.Managers
             ("TreasureCoffer","false", "Adds a TreasureCoffer flag to the path; AutoDuty will loot any treasure coffers automatically if it gets within interact range of one (while Config Loop Option is on), this is just a flag to mark the positions of Treasure Coffers.\nNote: AutoDuty will ignore this Path entry when Looting is disabled entirely or Boss Loot Only is enabled.\nExample: TreasureCoffer|3.21, 6.06, -97.63|"),
             ("SelectYesno","yes or no?", "Adds a SelectYesNo step to the path; after moving to the position, AutoDuty will click Yes or No on this addon.\nExample: SelectYesno|9.41, 1.94, -311.25|Yes"),
             ("SelectString", "list index", "Adds a SelectString step to the path; after moving to the position, AutoDuty will pick the indexed string.\nExample: SelectYesno|908.24, 327.26, -561.96|1"),
+            ("SelectJournalResult", "accept?", "Accepts (or declines) a JournalResult.\nExample: SelectJournalResult|908.24, 327.26, -561.96|true"),
             ("MoveToObject","Object Name?", "Adds a MoveToObject step to the path; AutoDuty will will move the object specified (recommend input DataId)"),
             ("DutySpecificCode","step #?", "Adds a DutySpecificCode step to the path; after moving to the position, AutoDuty will invoke the Duty Specific Action for this TerritoryType and the step # specified.\nExample: DutySpecificCode|174.68, 102.00, -66.46|1"),
             ("BossMod", "on / off", "Adds a BossMod step to the path; after moving to the position, AutoDuty will turn BossMod on or off.\nExample: BossMod|-132.08, -342.25, 1.98|Off"),
             ("Rotation", "on / off", "Adds a Rotation step to the path; after moving to the position, AutoDuty will turn Rotation Plugin on or off.\nExample: Rotation|-132.08, -342.25, 1.98|Off"),
             ("Target", "Target what?", "Adds a Target step to the path; after moving to the position, AutoDuty will Target the object specified (recommend inputing DataId)."),
+            ("KillInRange","Range","Kills every enemy in range"),
             ("AutoMoveFor", "how long?", "Adds an AutoMoveFor step to the path; AutoDuty will turn on Standard Mode and Auto Move for the time specified in milliseconds (or until player is not ready).\nExample: AutoMoveFor|-18.21, 1.61, 114.16|3000"),
             ("ChatCommand","Command with args?", "Adds a ChatCommand step to the path; after moving to the position, AutoDuty will execute the Command specified.\nExample: ChatCommand|-5.86, 164.00, 501.72|/bmrai follow Alisaie"),
             ("StopForCombat","true/false", "Adds a StopForCombat step to the path; after moving to the position, AutoDuty will turn StopForCombat on or off.\nExample: StopForCombat|-1.36, 5.76, -108.78|False"),
@@ -59,7 +63,9 @@ namespace AutoDuty.Managers
             ("ConditionAction","condition;args,action;args", "Adds a ConditionAction step to the path; after moving to the position, AutoDuty will check the condition specified and invoke Action."),
             ("ModifyIndex", "what number (0-based)", "Adds a ModifyIndex step to the path; after moving to the position, AutoDuty will modify the index to the number specified."),
             ("Action", "", "Run any action"),
-            ("BLULoad", "enable?;which spell", "Enables or disables a spell from the current BLU loadout")
+            ("BLULoad", "enable?;which spell", "Enables or disables a spell from the current BLU loadout"),
+            ("VariantVote", "which option?", "Votes for the VVD option specified (0-based index)"),
+            ("DisableBMModule", "which module?, disable?", "Disables the BossMod module specified by name"),
         ];
 
         public void InvokeAction(PathAction action)
@@ -181,6 +187,10 @@ namespace AutoDuty.Managers
                         invokeAction = true;
                     Svc.Log.Info($"Condition: {itemCount}{operatorValue}{quantity} = {operationResult}");
                     break;
+                case "ObjectSpawned":
+                    if (conditionArray.Length > 2)
+                        invokeAction = GetObjectByDataId(uint.TryParse(conditionArray[1], out uint dataId) ? dataId : 0) != null == (!bool.TryParse(conditionArray[2], out bool it) || it);
+                    break;
                 case "ObjectData":
                     if (conditionArray.Length > 3)
                     {
@@ -198,6 +208,10 @@ namespace AutoDuty.Managers
                                     if (csObj->GetIsTargetable() == (bool.TryParse(conditionArray[3], out bool it) && it))
                                         invokeAction = true;
                                     break;
+                                case "NamePlateIconId":
+                                    if (csObj->NamePlateIconId == (uint.TryParse(conditionArray[3], out uint np) ? np : 0))
+                                        invokeAction = true;
+                                    break; 
                             }
                         }
                     }
@@ -232,33 +246,42 @@ namespace AutoDuty.Managers
         {
             if (!int.TryParse(action.Arguments[0], out int _index))
                 return;
+            this.ModifyIndex(_index, action.Arguments[0][0] is '+' or '-');
+        }
 
-            if (action.Arguments[0][0] is '+' or '-')
-                Plugin.indexer += _index;
+        private void ModifyIndex(int index, bool modify)
+        {
+            if(modify)
+                Plugin.indexer += index;
             else
-                Plugin.indexer = _index;
-
+                Plugin.indexer = index;
             Plugin.Stage = Stage.Reading_Path;
         }
 
         private bool autoManageRotationPluginState = false;
-        public void Rotation(PathAction action)
+        public  void Rotation(PathAction action) => 
+            this.Rotation(action.Arguments[0].Equals("on", StringComparison.InvariantCultureIgnoreCase));
+
+        public void Rotation(bool on, bool rotationPlugins = true)
         {
-            if (action.Arguments[0].Equals("off", StringComparison.InvariantCultureIgnoreCase))
+            if (!on)
             {
                 if (Configuration.AutoManageRotationPluginState)
                 {
-                    this.autoManageRotationPluginState = true;
+                    this.autoManageRotationPluginState          = true;
                     Configuration.AutoManageRotationPluginState = false;
                 }
-                Plugin.SetRotationPluginSettings(false, true);
+
+                if(rotationPlugins)
+                    Plugin.SetRotationPluginSettings(false, true);
             }
-            else if (action.Arguments[0].Equals("on", StringComparison.InvariantCultureIgnoreCase))
+            else
             {
                 if (this.autoManageRotationPluginState)
                     Configuration.AutoManageRotationPluginState = true;
 
-                Plugin.SetRotationPluginSettings(true, true);
+                if(rotationPlugins)
+                    Plugin.SetRotationPluginSettings(true, true);
             }
         }
 
@@ -287,9 +310,9 @@ namespace AutoDuty.Managers
 
         public unsafe void ForceAttack(PathAction action)
         {
-            int tot = action.Arguments[0].IsNullOrEmpty() ? 10000 : int.TryParse(action.Arguments[0], out int time) ? time : 0;
-            if (action.Arguments[0].IsNullOrEmpty())
-                action.Arguments[0] = "10000";
+            int tot = action.Arguments.Count == 0 || action.Arguments[0].IsNullOrEmpty() ? 10000 : int.TryParse(action.Arguments[0], out int time) ? time : 0;
+            if (tot <= 0)
+                tot = 10000;
             taskManager.Enqueue(() => ActionManager.Instance()->UseAction(ActionType.GeneralAction, 16), "ForceAttack-GA16");
             taskManager.Enqueue(() => Svc.Targets.Target != null,                                        "ForceAttack-GA1", new TaskManagerConfiguration(500));
             taskManager.Enqueue(() => ActionManager.Instance()->UseAction(ActionType.GeneralAction, 1),  "ForceAttack-GA1");
@@ -426,6 +449,11 @@ namespace AutoDuty.Managers
                     taskManager.Enqueue(() => !(GetObjectsByRadius(int.TryParse(waitForWhats[1], out int radius) ? radius : 0)?.Count > 0), $"WaitFor-BNpcInRadius{waitForWhats[1]}");
                     taskManager.Enqueue(() => IsReady, "WaitFor", new TaskManagerConfiguration(int.MaxValue));
                     break;
+                case "Addon":
+                    if (waitForWhats.Length == 1)
+                        return;
+                    taskManager.Enqueue(() => GenericHelpers.TryGetAddonByName(waitForWhats[1], out AtkUnitBase* addon) && addon->IsReady, $"WaitFor-{waitForWhats[1]}", new TaskManagerConfiguration(int.MaxValue));
+                    break;
             }
             taskManager.Enqueue(() => Plugin.action = "");
 
@@ -451,12 +479,18 @@ namespace AutoDuty.Managers
         }
         public void SelectString(PathAction action)
         {
-
-
             taskManager.Enqueue(() => Plugin.action = $"SelectString: {action.Arguments[0]}, {action.Note}", "SelectString");
             taskManager.Enqueue(() => AddonHelper.ClickSelectString(Convert.ToInt32(action.Arguments[0])), "SelectString");
             taskManager.EnqueueDelay(500);
             taskManager.Enqueue(() => !IsCasting, "SelectString");
+            taskManager.Enqueue(() => Plugin.action = "");
+        }
+        public void SelectJournalResult(PathAction action)
+        {
+            taskManager.Enqueue(() => Plugin.action = $"JournalResult: {action.Arguments[0]}, {action.Note}", "JournalResult");
+            taskManager.Enqueue(() => AddonHelper.SelectJournalResult(Convert.ToBoolean(action.Arguments[0])), "JournalResult");
+            taskManager.EnqueueDelay(500);
+            taskManager.Enqueue(() => !IsCasting, "JournalResult");
             taskManager.Enqueue(() => Plugin.action = "");
         }
 
@@ -488,15 +522,62 @@ namespace AutoDuty.Managers
             return false;
         }
 
-        public unsafe void Target(PathAction action)
+        public void Target(PathAction action)
         {
-            if (!TryGetObjectIdRegex(action.Arguments[0], out string? objectDataId)) return;
+            if (!TryGetObjectIdRegex(action.Arguments[0], out string? objectDataId)) 
+                return;
 
             IGameObject? gameObject = null;
             Plugin.action = $"Target: {objectDataId}";
 
             taskManager.Enqueue(() => TryGetObjectByDataId(uint.Parse(objectDataId), out gameObject), "Target-GetGameObject");
             taskManager.Enqueue(() => this.TargetCheck(gameObject),                                   "Target-Check");
+            taskManager.Enqueue(() => Plugin.action = "");
+        }
+
+        public void KillInRange(PathAction action)
+        {
+            if (action.Arguments.Count < 1)
+                return;
+
+            if (!uint.TryParse(action.Arguments[0], out uint range))
+                return;
+            
+            Plugin.action = $"Killing in {range}y";
+
+            taskManager.Enqueue(() => BossMod_IPCSubscriber.SetMovement(true), "KillInRange-StopForCombat");
+
+            taskManager.Enqueue(() =>
+                                {
+                                    if (!EzThrottler.Throttle("KillInRange"))
+                                        return false;
+
+                                    List<IGameObject> gameObjects = Svc.Objects.Where(igo => igo is { ObjectKind: ObjectKind.BattleNpc, IsTargetable: true } && igo.IsHostile() && BelowDistanceToPoint(igo.Position, action.Position, range, range / 2f))
+                                                                              .ToList();
+                                    if (gameObjects.Count == 0)
+                                        return true;
+
+                                    if (Svc.Targets.Target != null && gameObjects.Contains(Svc.Targets.Target))
+                                    {
+                                        if(GetDistanceToPlayer(Svc.Targets.Target) < 30)
+                                            VNavmesh_IPCSubscriber.Path_Stop();
+                                        return false;
+                                    }
+
+                                    IGameObject target = gameObjects.OrderBy(GetDistanceToPlayer).First();
+
+                                    if (this.TargetCheck(target) && GetDistanceToPlayer(target) < 30)
+                                        VNavmesh_IPCSubscriber.Path_Stop();
+                                    else
+                                        VNavmesh_IPCSubscriber.SimpleMove_PathfindAndMoveTo(target.Position, false);
+
+                                    return false;
+                                }, "KillInRange-Main", new TaskManagerConfiguration(int.MaxValue));
+            taskManager.Enqueue(() =>
+                                {
+                                    if(!Plugin.stopForCombat)
+                                        BossMod_IPCSubscriber.SetMovement(false);
+                                }, "KillInRange-StopForCombat");
             taskManager.Enqueue(() => Plugin.action = "");
         }
 
@@ -529,7 +610,8 @@ namespace AutoDuty.Managers
 
             if (EzThrottler.Throttle("Interactable", 1000))
             {
-                if (!TryGetObjectByDataId(gameObject?.BaseId ?? 0, igo => igo.IsTargetable, out gameObject)) return true;
+                if (!TryGetObjectByDataId(gameObject?.BaseId ?? 0, igo => igo.IsTargetable, out gameObject)) 
+                    return true;
                 
                 if (GetBattleDistanceToPlayer(gameObject!) > 2f)
                 {
@@ -588,6 +670,12 @@ namespace AutoDuty.Managers
                     }
                 }
             }, "Interactable-LoopCheck");
+            taskManager.EnqueueDelay(100);
+            taskManager.Enqueue(() =>
+                                {
+                                    if (VNavmesh_IPCSubscriber.Path_IsRunning)
+                                        VNavmesh_IPCSubscriber.Path_Stop();
+                                });
         }
 
         public unsafe void Interactable(PathAction action)
@@ -745,6 +833,14 @@ namespace AutoDuty.Managers
             }
         }
 
+        public void VariantVote(PathAction action)
+        {
+            if (action.Arguments.Count == 0)
+                return;
+            if(int.TryParse(action.Arguments[0], out int vote))
+                VariantManager.SelectPath(vote);
+        }
+
         public void PausePandora(PathAction _)
         {
             return;
@@ -767,6 +863,11 @@ namespace AutoDuty.Managers
                     Plugin.overrideCamera.Face(facingPos);
                 }
             }
+        }
+
+        public void DisableBMModule(PathAction action)
+        {
+            BossMod_IPCSubscriber.DisableModule(action.Arguments[0], bool.Parse(action.Arguments[1]));
         }
 
         public enum OID : uint
@@ -995,7 +1096,62 @@ namespace AutoDuty.Managers
                             break;
                     }
                     break;
-                default: break;
+
+                //Merchant's Tale
+                case 1315:
+                    switch (action.Arguments[0])
+                    {
+                        case "1":
+                            taskManager.Enqueue(() =>
+                                                {
+                                                    this.Rotation(Player.Object != null && Player.Object.Health < 0.75f);
+                                                }, "DutySpecificCode-MerchantsTale-HealthCheck");
+                            taskManager.EnqueueDelay(500);
+                            taskManager.Enqueue(() =>
+                                                {
+                                                    if (Svc.Objects.OrderBy(GetDistanceToPlayer).Where(o => o.BaseId == 0x4ACD).
+                                                            Take(action.Arguments.Count > 1 && int.TryParse(action.Arguments[1], out int count) ? count : 1).
+                                                            All(o => ((ICharacter)o).MissingHp <= 0))
+                                                        this.ModifyIndex(-1, true);
+                                                }, "DutySpecificCode-MerchantsTale");
+                            taskManager.EnqueueDelay(500);
+                            break;
+                        case "2":
+                            
+                            taskManager.Enqueue(() =>
+                                                {
+                                                    this.Rotation(false);
+                                                    Plugin.stopForCombat = false;
+                                                }, "DutySpecificCode-MerchantsTale-2-Setup");
+                            taskManager.EnqueueDelay(500);
+                            taskManager.Enqueue(() =>
+                                                {
+                                                    IGameObject? target = ObjectHelper.GetObjectByDataId(uint.Parse(action.Arguments[1]));
+                                                    if (target != null)
+                                                    {
+                                                        if(!InCombat && !VNavmesh_IPCSubscriber.Path_IsRunning)
+                                                            VNavmesh_IPCSubscriber.SimpleMove_PathfindAndMoveTo(target.Position, false);
+
+                                                        
+                                                        if(Player.Object != null && Player.Object.Health < 0.75f)
+                                                            BossMod_IPCSubscriber.SetPreset("AutoDuty", Resources.AutoDutyPreset);
+                                                        else
+                                                            BossMod_IPCSubscriber.SetPreset("AutoDuty Passive", Resources.AutoDutyPassivePreset);
+                                                        return false;
+                                                    }
+                                                    return true;
+                                                }, "DutySpecificCode-MerchantsTale", new TaskManagerConfiguration(300000));
+                            taskManager.EnqueueDelay(500);
+                            taskManager.Enqueue(() =>
+                                                {
+                                                    this.Rotation(true);
+                                                    Plugin.stopForCombat = true;
+                                                }, "DutySpecificCode-MerchantsTale-RotationOn");
+                            break;
+                    }
+                    break;
+                default: 
+                    break;
             }
         }
     }

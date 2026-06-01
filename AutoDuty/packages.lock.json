@@ -4,9 +4,9 @@
     "net10.0-windows8.0": {
       "DalamudPackager": {
         "type": "Direct",
-        "requested": "[14.0.1, )",
-        "resolved": "14.0.1",
-        "contentHash": "y0WWyUE6dhpGdolK3iKgwys05/nZaVf4ZPtIjpLhJBZvHxkkiE23zYRo7K7uqAgoK/QvK5cqF6l3VG5AbgC6KA=="
+        "requested": "[15.0.0, )",
+        "resolved": "15.0.0",
+        "contentHash": "411vwC8/X8Z/sQ2TI6v3SvOn66xFPeOjFn3Zn+h0d3Ox2t1kFm66AhDvmx/qcMwVrR+Hidxj0dadpQ2dgyXMBQ=="
       },
       "DotNet.ReproducibleBuilds": {
         "type": "Direct",
@@ -16,10 +16,11 @@
       },
       "Pictomancy": {
         "type": "Direct",
-        "requested": "[0.0.*, )",
-        "resolved": "0.0.5",
-        "contentHash": "7ZcXLnw8oD6Crw4AqwXpoE7CE5w1zMjz8ok7gvq+lRqo2ehPoTP9qnImzcjI4cHRNOMNaeAuq2LFUuP6ty837g==",
+        "requested": "[1.0.9, )",
+        "resolved": "1.0.9",
+        "contentHash": "pstT42Q08Q8189TFj2ettIWr+0MDKd9FQZcGunhycW1xrWC3ZnOcitsmJGxM2w+x6Ueghcfe95NudkKwJTsfuA==",
         "dependencies": {
+          "KamiToolKit": "1.1.2",
           "SharpDX.D3DCompiler": "4.2.0",
           "SharpDX.Direct2D1": "4.2.0",
           "SharpDX.Direct3D11": "4.2.0",
@@ -28,17 +29,17 @@
       },
       "WrathCombo.API": {
         "type": "Direct",
-        "requested": "[0.4.3, )",
-        "resolved": "0.4.3",
-        "contentHash": "tVDBloZKc799K8V/WeXyfcYJ//AcsL0t4MThOeUM4p1EmDyH8yvaamb121Qj4NbkeLVaRZ4wBqOeqRq8pBt2Qg==",
-        "dependencies": {
-          "JetBrains.Annotations": "2025.2.4"
-        }
+        "requested": "[0.5.*, )",
+        "resolved": "0.5.5",
+        "contentHash": "mvUBFTUQt35b52MeyuPXPk+3udCAmZ+cLV5mv9Y67FQP78UT+qtpEMdAGYxEynj7+hcPGL4fGk2GB2L6eRle5Q=="
       },
-      "JetBrains.Annotations": {
+      "KamiToolKit": {
         "type": "Transitive",
-        "resolved": "2025.2.4",
-        "contentHash": "TwbgxAkXxY+vNEhNVx/QXjJ4vqxmepOjsgRvvImQPbHkHMMb4W+ahL3laMsxXKtNT7iMy+E1B3xkqao2hf1n3A=="
+        "resolved": "1.1.2",
+        "contentHash": "pyydp+XFd+E00uEXXd44GGNCCH2uAK1ndwjLVHKVrHg059g65ry+92a5UdDISWZRJMhK+LcDpDUPSijnFavCvQ==",
+        "dependencies": {
+          "SixLabors.ImageSharp": "3.1.12"
+        }
       },
       "Microsoft.NETCore.Platforms": {
         "type": "Transitive",
@@ -108,19 +109,24 @@
           "SharpDX": "4.2.0"
         }
       },
+      "SixLabors.ImageSharp": {
+        "type": "Transitive",
+        "resolved": "3.1.12",
+        "contentHash": "iAg6zifihXEFS/t7fiHhZBGAdCp3FavsF4i2ZIDp0JfeYeDVzvmlbY1CNhhIKimaIzrzSi5M/NBFcWvZT2rB/A=="
+      },
       "ecommons": {
         "type": "Project"
       },
       "ecommons.ipc": {
         "type": "Project",
         "dependencies": {
-          "ECommons": "[3.1.0.1, )"
+          "ECommons": "[3.2.0.11, )"
         }
       },
       "nightmareui": {
         "type": "Project",
         "dependencies": {
-          "ECommons": "[3.1.0.13, )"
+          "ECommons": "[3.2.1.3, )"
         }
       }
     }
